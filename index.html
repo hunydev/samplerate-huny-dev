@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Raw SampleRate Detector</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <style>
+    :root {
+      --bg: #0b1020; --panel:#12182a; --ink:#dce4ff; --muted:#9bb0ff; --accent:#6aa7ff;
+      --grid:#1f2742; --warn:#ffb84d; --ok:#44d07b; --bad:#ff6371;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Noto Sans, Helvetica, Apple SD Gothic Neo, "맑은 고딕", sans-serif; background: var(--bg); color: var(--ink); }
+    header { padding: 18px 20px; border-bottom: 1px solid var(--grid); background: linear-gradient(180deg, #0b1020 0%, #0b1226 100%); position: sticky; top: 0; z-index: 10; }
+    h1 { margin: 0; font-weight: 700; font-size: 18px; letter-spacing: 0.2px; }
+    main { padding: 20px; display: grid; gap: 16px; max-width: 1100px; margin: 0 auto; }
+    .card { background: var(--panel); border: 1px solid var(--grid); border-radius: 14px; padding: 14px; }
+    .row { display: grid; gap: 12px; grid-template-columns: 1fr; }
+    @media (min-width: 980px){ .row{ grid-template-columns: 1.2fr .8fr; } }
+    label { font-size: 13px; color: var(--muted); display: inline-block; margin-bottom: 6px; }
+    input[type="file"], select, input[type="number"], input[type="range"], button { width: 100%; padding: 10px 12px; background: #0d1428; border: 1px solid var(--grid); border-radius: 10px; color: var(--ink); }
+    input[type="range"]{ padding: 0; height: 34px; }
+    .controls { display: grid; gap: 12px; grid-template-columns: repeat(2, 1fr); }
+    .controls-2 { display: grid; gap: 12px; grid-template-columns: repeat(2, 1fr); }
+
+    .meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 8px; }
+    .meta div { background: #0d1428; border: 1px solid var(--grid); border-radius: 10px; padding: 10px; font-size: 13px; color: var(--muted); }
+    .meta b { color: var(--ink); }
+
+    canvas { width: 100%; background: #0b0f1e; border-radius: 10px; display: block; border: 1px solid var(--grid); }
+    #spec { height: 260px; }
+    #wave { height: 260px; }
+    .legend { display: flex; gap: 10px; align-items: center; justify-content: flex-end; font-size: 12px; color: var(--muted); margin-top: 8px; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--grid); background: #0d1428; border-radius: 999px; font-size: 12px; }
+
+    .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    button.primary { background: linear-gradient(180deg, #2b7bff, #1f66db); border-color: #2b7bff; }
+    button.secondary { background: #0e162c; }
+    button:disabled { opacity: .6; }
+
+    .note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .hr { height: 1px; background: var(--grid); margin: 10px 0; }
+    .pill { padding: 4px 8px; border: 1px solid var(--grid); border-radius: 999px; font-size: 12px; color: var(--muted); }
+    .inline { display: inline-flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .good { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .bad { color: var(--bad); }
+    .logo { width: 20px; height: 20px; margin-right: 8px; vertical-align: -4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1><img src="favicon.svg" alt="" class="logo"/>Raw SampleRate Detector</h1>
+  </header>
+  <main>
+    <section class="card">
+      <div class="row">
+        <div>
+          <label>오디오 파일 업로드 (WAV/AIFF/FLAC/MP3/OGG 등 — 브라우저가 디코드 가능한 포맷)</label>
+          <input id="file" type="file" accept="audio/*,.wav,.aiff,.mp3,.ogg,.flac" />
+          <div class="meta" id="meta" hidden>
+            <div>컨테이너 SR<br><b id="sr-container">-</b> Hz</div>
+            <div>디코드 SR (분석 SR)<br><b id="sr-decode">-</b> Hz</div>
+            <div>채널/길이<br><b id="chan">-</b> ch · <span id="dur">-</span>s</div>
+          </div>
+          <div class="hr"></div>
+          <div class="controls">
+            <div>
+              <label>FFT 크기</label>
+              <select id="fft">
+                <option selected>512</option>
+                <option>1024</option>
+                <option>2048</option>
+                <option>4096</option>
+                <option>8192</option>
+              </select>
+            </div>
+            <div>
+              <label>Hop 비율 (윈도우 대비)</label>
+              <select id="hop">
+                <option value="0.25">0.25</option>
+                <option value="0.5" selected>0.50</option>
+                <option value="0.75">0.75</option>
+              </select>
+            </div>
+          </div>
+          <div class="controls-2" style="margin-top:10px">
+            <div>
+              <label>롤오프 비율 (에너지 누적)</label>
+              <input id="roll" type="range" min="0.88" max="0.999" step="0.001" value="0.96" />
+            </div>
+            <div>
+              <label>노이즈 상단 % (평균용)</label>
+              <input id="noize" type="range" min="5" max="25" step="1" value="12" />
+            </div>
+          </div>
+          <div class="btns" style="margin-top:10px">
+            <button id="analyze" class="primary">분석하기</button>
+            <button id="reset" class="secondary">초기화</button>
+          </div>
+          <div class="note" style="margin-top:10px">
+            • 컨테이너 SR은 WAV 등에서 헤더를 파싱하여 표시합니다. 그 외 포맷은 디코드 SR과 동일할 수 있습니다.<br/>
+            • 에너지 롤오프(누적 %)로 대략적인 대역 상한을 찾고, 표준 SR 후보(8k/11.025k/12k/16k/22.05k/24k/32k/44.1k/48k) 중 가장 근접한 값을 "원형 SR"로 추정합니다.
+          </div>
+        </div>
+        <div>
+          <div class="card" style="background:#0b1224;border-radius:12px">
+            <div class="inline">
+              <span class="pill">추정 결과</span>
+              <span id="est" style="font-weight:700;font-size:18px">–</span>
+            </div>
+            <div style="margin-top:8px" class="inline">
+              <span class="badge">컷오프 주파수: <b id="cut">–</b> Hz</span>
+              <span class="badge">Nyquist(컨테이너): <b id="nyq">–</b> Hz</span>
+            </div>
+            <div style="margin-top:10px" class="inline">
+              <label for="override">수동 지정</label>
+              <select id="override">
+                <option value="">(자동)</option>
+                <option>8000</option>
+                <option>11025</option>
+                <option>12000</option>
+                <option>16000</option>
+                <option>22050</option>
+                <option>24000</option>
+                <option>32000</option>
+                <option>44100</option>
+                <option>48000</option>
+              </select>
+            </div>
+            <div class="btns" style="grid-template-columns:1fr">
+              <button id="dl-wav" class="primary" disabled>WAV 다운로드 (재샘플 → 원형 SR)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3 style="margin:6px 0 10px 0;font-size:14px;color:var(--muted)">스펙트로그램 (Y축 최대 = 컨테이너 Nyquist + 여유 1kHz)</h3>
+      <canvas id="spec" height="260"></canvas>
+      <div class="legend"><span class="badge">진폭(dB) → 밝기</span><span class="badge">주황 점선: 컷오프(원형 SR≈2×컷오프)</span></div>
+    </section>
+
+    <section class="card">
+      <h3 style="margin:6px 0 10px 0;font-size:14px;color:var(--muted)">파형 (재샘플된 원형 SR 기준)</h3>
+      <canvas id="wave"></canvas>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary style="cursor:pointer">도움말 / 한계</summary>
+        <div class="note" style="margin-top:10px">
+          • 분석은 전체 구간에 대해 STFT(하닝창)를 적용하여 시간-주파수 분포를 계산합니다.<br/>
+          • 컷오프 탐지는 평균 스펙트럼을 계산한 뒤, 상단 노이즈층의 중앙값을 잡고 누적 에너지 롤오프 지점과 결합해 추정합니다.<br/>
+          • 상향/하향 샘플링/필터링 이력이 복잡한 파일에서는 오차가 있을 수 있습니다. 필요 시 수동 지정으로 보정하세요.<br/>
+          • WAV 재다운로드는 브라우저의 OfflineAudioContext를 사용해 고음질 재샘플 후 16-bit PCM으로 저장합니다.
+        </div>
+      </details>
+    </section>
+  </main>
+
+<script>
+const $ = (s)=>document.querySelector(s);
+const fileEl = $('#file');
+const metaEl = $('#meta');
+const srContainerEl = $('#sr-container');
+const srDecodeEl = $('#sr-decode');
+const chanEl = $('#chan');
+const durEl = $('#dur');
+const estEl = $('#est');
+const cutEl = $('#cut');
+const nyqEl = $('#nyq');
+const specCanvas = $('#spec');
+const specCtx = specCanvas.getContext('2d');
+const waveCanvas = $('#wave');
+const waveCtx = waveCanvas.getContext('2d');
+const fftSel = $('#fft');
+const hopSel = $('#hop');
+const rollEl = $('#roll');
+const noizeEl = $('#noize');
+const analyzeBtn = $('#analyze');
+const resetBtn = $('#reset');
+const overrideSel = $('#override');
+const dlWavBtn = $('#dl-wav');
+
+const HEADROOM_HZ = 1000; // Y축 상단 여유
+
+let containerSR = null;  // from header if WAV
+let decodedBuf = null;    // AudioBuffer
+let decodedSR = null;
+let decodedFilePCM = null; // Float32Array mono (for analysis)
+let decodedChannels = 0;
+let decodedDuration = 0;
+let lastArrayBuffer = null; // original file buffer
+let wavHeaderInfo = null;   // parsed wav info (if any)
+let downBuf = null; // OfflineAudioContext resampled buffer
+
+fileEl.addEventListener('change', async (e)=>{
+  resetVisuals();
+  const file = e.target.files[0];
+  if(!file){ return; }
+  lastArrayBuffer = await file.arrayBuffer();
+  const type = (file.type || '').toLowerCase();
+  // Try parse WAV header first
+  wavHeaderInfo = tryParseWavHeader(new DataView(lastArrayBuffer));
+  containerSR = wavHeaderInfo?.sampleRate || null;
+
+  try {
+    // Decode using a BaseAudioContext whose sampleRate matches container if available
+    let ctx;
+    if(containerSR){
+      ctx = new OfflineAudioContext({ numberOfChannels: 2, length: 1, sampleRate: containerSR });
+    } else {
+      // fallback: device SR
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    const buf = await ctx.decodeAudioData(lastArrayBuffer.slice(0));
+    if(ctx instanceof AudioContext) ctx.close();
+    decodedBuf = buf;
+    decodedSR = buf.sampleRate;
+    decodedChannels = buf.numberOfChannels;
+    decodedDuration = buf.duration;
+    const mono = mixToMono(buf);
+    decodedFilePCM = mono;
+
+    srContainerEl.textContent = containerSR ? containerSR : '알 수 없음';
+    srDecodeEl.textContent = decodedSR;
+    chanEl.textContent = decodedChannels;
+    durEl.textContent = decodedDuration.toFixed(2);
+    nyqEl.textContent = ( (containerSR||decodedSR) / 2 ).toFixed(0);
+    metaEl.hidden = false;
+  } catch(err){
+    alert('디코드 실패: ' + err.message);
+    console.error(err);
+  }
+});
+
+resetBtn.addEventListener('click', ()=>{
+  fileEl.value = '';
+  containerSR = null; decodedBuf = null; decodedSR = null; decodedFilePCM = null; wavHeaderInfo = null; lastArrayBuffer = null; downBuf = null;
+  estEl.textContent = '–'; cutEl.textContent = '–'; nyqEl.textContent = '–';
+  metaEl.hidden = true; dlWavBtn.disabled = true;
+  resetVisuals();
+});
+
+function resetVisuals(){
+  specCtx.clearRect(0,0,specCanvas.width,specCanvas.height);
+  waveCtx.clearRect(0,0,waveCanvas.width,waveCanvas.height);
+}
+
+function tryParseWavHeader(dv){
+  try{
+    // RIFF/WAVE header
+    if (dv.getUint32(0, true) !== 0x46464952) return null; // 'RIFF'
+    if (dv.getUint32(8, true) !== 0x45564157) return null; // 'WAVE'
+    // Find 'fmt ' chunk
+    let ptr = 12;
+    let fmtOff = -1, fmtLen = 0;
+    let dataOff = -1, dataLen = 0;
+    while(ptr + 8 <= dv.byteLength){
+      const id = dv.getUint32(ptr, false);
+      const len = dv.getUint32(ptr+4, true);
+      if(id === 0x666d7420){ // 'fmt '
+        fmtOff = ptr + 8; fmtLen = len;
+      } else if(id === 0x64617461){ // 'data'
+        dataOff = ptr + 8; dataLen = len;
+      }
+      ptr += 8 + len + (len % 2);
+    }
+    if(fmtOff<0) return null;
+    const audioFormat = dv.getUint16(fmtOff+0, true);
+    const numChannels = dv.getUint16(fmtOff+2, true);
+    const sampleRate = dv.getUint32(fmtOff+4, true);
+    const byteRate = dv.getUint32(fmtOff+8, true);
+    const blockAlign = dv.getUint16(fmtOff+12, true);
+    const bitsPerSample = dv.getUint16(fmtOff+14, true);
+    return { audioFormat, numChannels, sampleRate, byteRate, blockAlign, bitsPerSample, dataOff, dataLen };
+  }catch{ return null; }
+}
+
+function mixToMono(buf){
+  const chs = buf.numberOfChannels;
+  const len = buf.length;
+  const out = new Float32Array(len);
+  for(let c=0;c<chs;c++){
+    const d = buf.getChannelData(c);
+    for(let i=0;i<len;i++) out[i] += d[i];
+  }
+  for(let i=0;i<len;i++) out[i] /= chs;
+  return out;
+}
+
+function hann(N){
+  const w = new Float32Array(N);
+  const PI2 = Math.PI*2;
+  for(let n=0;n<N;n++) w[n] = 0.5*(1 - Math.cos(PI2*n/(N-1)));
+  return w;
+}
+
+// Minimal radix-2 FFT (in-place). Input: re[], im[]
+function fft(re, im){
+  const N = re.length;
+  if((N & (N-1)) !== 0) throw new Error('FFT size must be power of two');
+  // bit-reversal
+  let i=0; for(let j=1;j<N-1;j++){
+    let bit = N>>1;
+    for(; i & bit; bit >>= 1) i ^= bit;
+    i ^= bit;
+    if(j < i){ const tr=re[j]; re[j]=re[i]; re[i]=tr; const ti=im[j]; im[j]=im[i]; im[i]=ti; }
+  }
+  for(let len=2; len<=N; len<<=1){
+    const ang = -2*Math.PI/len;
+    const wlen_r = Math.cos(ang), wlen_i = Math.sin(ang);
+    for(let i0=0; i0<N; i0+=len){
+      let wr=1, wi=0;
+      for(let j=0;j<len/2;j++){
+        const u_r = re[i0+j], u_i = im[i0+j];
+        const v_r = re[i0+j+len/2]*wr - im[i0+j+len/2]*wi;
+        const v_i = re[i0+j+len/2]*wi + im[i0+j+len/2]*wr;
+        re[i0+j] = u_r + v_r; im[i0+j] = u_i + v_i;
+        re[i0+j+len/2] = u_r - v_r; im[i0+j+len/2] = u_i - v_i;
+        const nwr = wr*wlen_r - wi*wlen_i;
+        wi = wr*wlen_i + wi*wlen_r; wr = nwr;
+      }
+    }
+  }
+}
+
+function magToDb(x){
+  const eps = 1e-12;
+  return 20 * Math.log10(Math.max(eps, x));
+}
+
+function drawAxesYLabels(ctx, w, h, maxFreq){
+  ctx.save();
+  ctx.strokeStyle = '#2a355d'; ctx.lineWidth = 1;
+  ctx.font = 'bold 13px ui-sans-serif, system-ui';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  const marks = niceFreqTicks(maxFreq);
+  marks.forEach(f=>{
+    const y = h - (f/maxFreq)*h;
+    // grid line
+    ctx.beginPath(); ctx.moveTo(0,y+0.5); ctx.lineTo(w,y+0.5); ctx.stroke();
+    // label with backdrop and outline for readability
+    const label = (f>=1000? (f/1000)+'k' : f)+"Hz";
+    const tw = ctx.measureText(label).width;
+    const padX = 6, padY = 3;
+    const rectW = tw + padX*2;
+    const rectH = 16 + padY*2;
+    const rx = w - rectW - 6;
+    const ry = y - rectH/2;
+    ctx.fillStyle = 'rgba(11,15,30,0.75)';
+    ctx.fillRect(rx, ry, rectW, rectH);
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.strokeText(label, w-6, y);
+    ctx.fillStyle = '#dce4ff';
+    ctx.fillText(label, w-6, y);
+  });
+  ctx.restore();
+}
+
+function niceFreqTicks(maxFreq){
+  const raw = [2000, 4000, 8000, 12000, 16000, 22050, 24000];
+  return raw.filter(v=>v<=maxFreq);
+}
+
+function colorMap(v){
+  // Jet colormap (approx), v in [0..1]
+  const x = Math.min(1, Math.max(0, v));
+  const r = Math.max(0, Math.min(1, 1.5 - Math.abs(4*x - 3)));
+  const g = Math.max(0, Math.min(1, 1.5 - Math.abs(4*x - 2)));
+  const b = Math.max(0, Math.min(1, 1.5 - Math.abs(4*x - 1)));
+  return [Math.floor(255*r), Math.floor(255*g), Math.floor(255*b)];
+}
+
+function normalizeDb(db, minDb, maxDb){
+  return (db - minDb) / (maxDb - minDb);
+}
+
+async function analyze(){
+  if(!decodedFilePCM){ alert('파일을 먼저 선택하세요.'); return; }
+  const fftSize = parseInt(fftSel.value, 10);
+  const hopRatio = parseFloat(hopSel.value);
+  const hop = Math.max(1, Math.floor(fftSize * hopRatio));
+  const roll = parseFloat(rollEl.value);
+  const noiseTopPct = parseFloat(noizeEl.value);
+  const srForAnalysis = decodedSR; // analysis SR (decoded)
+  const nyquistContainer = (containerSR || decodedSR)/2;
+  nyqEl.textContent = nyquistContainer.toFixed(0);
+  const containerSRUsed = (containerSR || decodedSR);
+  const maxFreqDisplay = nyquistContainer + HEADROOM_HZ; // Nyquist + headroom
+  // Always analyze the full signal
+  const x = decodedFilePCM;
+
+  // Prepare STFT
+  const win = hann(fftSize);
+  const frames = 1 + Math.floor((x.length - fftSize)/hop);
+  const bins = fftSize/2;
+  if(frames<=0){ alert('분석 길이가 너무 짧습니다.'); return; }
+
+  // Canvas sizing (decouple layout size and buffer; fix aspect-ratio blow-up)
+  const dpr = window.devicePixelRatio || 1;
+  const dispW = specCanvas.clientWidth;
+  const dispH = specCanvas.clientHeight;
+  specCanvas.width = Math.max(1, Math.floor(dispW * dpr));
+  specCanvas.height = Math.max(1, Math.floor(dispH * dpr));
+  specCtx.fillStyle = '#0b0f1e'; specCtx.fillRect(0,0,specCanvas.width,specCanvas.height);
+
+  // STFT loop
+  const colW = specCanvas.width / frames;
+  const imgData = specCtx.getImageData(0,0,specCanvas.width,specCanvas.height);
+  const data = imgData.data;
+
+  // For cutoff detection: accumulate average magnitude per bin
+  const avgMag = new Float64Array(bins).fill(0);
+  const tmpRe = new Float64Array(fftSize);
+  const tmpIm = new Float64Array(fftSize);
+
+  // Determine dB window bounds
+  let globalMinDb =  0, globalMaxDb = -120; // will be swapped
+
+  for(let fidx=0; fidx<frames; fidx++){
+    const off = fidx*hop;
+    for(let i=0;i<fftSize;i++){
+      tmpRe[i] = (x[off+i]||0) * win[i];
+      tmpIm[i] = 0;
+    }
+    fft(tmpRe, tmpIm);
+    for(let b=0;b<bins;b++){
+      const mag = Math.hypot(tmpRe[b], tmpIm[b]);
+      const db = magToDb(mag);
+      if(db>globalMaxDb) globalMaxDb = db;
+      if(db<globalMinDb) globalMinDb = db;
+    }
+  }
+  // Clamp ranges to sane values
+  const hiDb = Math.min(0, globalMaxDb);
+  const loDb = Math.max(-100, globalMinDb);
+
+  // second pass to draw & accumulate avg
+  for(let fidx=0; fidx<frames; fidx++){
+    const off = fidx*hop;
+    for(let i=0;i<fftSize;i++){
+      tmpRe[i] = (x[off+i]||0) * win[i]; tmpIm[i] = 0;
+    }
+    fft(tmpRe, tmpIm);
+    // compute x range this frame should cover (fill the whole column to avoid gaps)
+    const x0 = Math.max(0, Math.floor(fidx * colW));
+    const x1 = Math.min(specCanvas.width - 1, Math.max(x0, Math.floor((fidx + 1) * colW) - 1));
+    for(let b=0;b<bins;b++){
+      const mag = Math.hypot(tmpRe[b], tmpIm[b]);
+      const db = magToDb(mag);
+      const norm = normalizeDb(db, loDb, hiDb);
+      avgMag[b] += mag;
+      // y position in container frequency with headroom
+      const freqAnalysis = (b / bins) * (decodedSR / 2);
+      const freqContainerEq = freqAnalysis * (containerSRUsed / decodedSR);
+      let y = Math.floor(specCanvas.height - (freqContainerEq / maxFreqDisplay) * specCanvas.height);
+      if (y < 0) y = 0; else if (y >= specCanvas.height) y = specCanvas.height - 1;
+      const [r,g,bl] = colorMap(norm);
+      // fill all pixels in this frame's horizontal span
+      for(let xp=x0; xp<=x1; xp++){
+        const idx = (y*specCanvas.width + xp) * 4;
+        data[idx] = r; data[idx+1]=g; data[idx+2]=bl; data[idx+3]=255;
+      }
+    }
+  }
+  specCtx.putImageData(imgData, 0, 0);
+
+  // Y-axis grid & labels
+  drawAxesYLabels(specCtx, specCanvas.width, specCanvas.height, maxFreqDisplay);
+
+  // Compute cutoff by rolloff
+  for(let b=0;b<bins;b++) avgMag[b] /= frames;
+  // smooth avgMag
+  const smooth = new Float64Array(bins);
+  const K = 5;
+  for(let b=0;b<bins;b++){
+    let s=0,c=0; for(let k=-K;k<=K;k++){ const j=b+k; if(j>=0&&j<bins){ s+=avgMag[j]; c++; } }
+    smooth[b] = s/c;
+  }
+  let total = 0; for(let b=0;b<bins;b++) total += smooth[b];
+  let cum=0, rollIdx=0;
+  for(let b=0;b<bins;b++){ cum += smooth[b]; if(cum/total >= roll){ rollIdx=b; break; } }
+
+  // Also compute noise floor from top N% bins
+  const topPct = noiseTopPct/100;
+  const topStart = Math.floor(bins*(1-topPct));
+  let noiseMean=0, noiseCnt=0;
+  for(let b=topStart; b<bins; b++){ noiseMean += smooth[b]; noiseCnt++; }
+  noiseMean /= Math.max(1, noiseCnt);
+
+  // Find last bin above (noiseMean * 1.5) as cutoff candidate
+  let lastStrong = 0;
+  for(let b=0;b<bins;b++){
+    if(smooth[b] > noiseMean*1.5) lastStrong = b;
+  }
+  const cutoffBin = Math.max(rollIdx, lastStrong);
+  const binHz = srForAnalysis/fftSize; // frequency per bin in analysis domain
+  const cutoffFreqAnalysis = cutoffBin * binHz;
+
+  // Map cutoff to container frequency domain proportionally (if container SR differs from analysis SR)
+  const cutoffFreq = cutoffFreqAnalysis * (containerSRUsed/decodedSR);
+
+  // Estimate original sample rate as 2*cutoff rounded to nearest standard
+  const estimate = pickNearestSR(Math.min(containerSRUsed, Math.max(8000, 2*cutoffFreq)));
+
+  // Draw cutoff line on spectrogram in container Y scale with headroom
+  const yCut = specCanvas.height - ( (cutoffFreq / maxFreqDisplay) * specCanvas.height );
+  specCtx.save();
+  const yH = Math.round(yCut)+0.5;
+  // shadow dashed line for contrast
+  specCtx.setLineDash([8,5]);
+  specCtx.lineWidth = 4; specCtx.strokeStyle = 'rgba(0,0,0,0.65)';
+  specCtx.beginPath(); specCtx.moveTo(0, yH); specCtx.lineTo(specCanvas.width, yH); specCtx.stroke();
+  // main dashed line
+  specCtx.lineWidth = 2.5; specCtx.strokeStyle = '#ffb84d';
+  specCtx.beginPath(); specCtx.moveTo(0, yH); specCtx.lineTo(specCanvas.width, yH); specCtx.stroke();
+  // label on the line (left side)
+  specCtx.setLineDash([]);
+  const lab = '컷오프';
+  specCtx.font = 'bold 12px ui-sans-serif, system-ui';
+  specCtx.textAlign = 'left'; specCtx.textBaseline = 'middle';
+  const ltw = specCtx.measureText(lab).width;
+  const px = 6;
+  let py = yH;
+  py = Math.max(12, Math.min(specCanvas.height - 12, py));
+  specCtx.fillStyle = 'rgba(11,20,40,0.85)';
+  specCtx.fillRect(px - 2, py - 11, ltw + 8, 22);
+  specCtx.fillStyle = '#ffb84d';
+  specCtx.fillText(lab, px + 2, py);
+  specCtx.restore();
+
+  cutEl.textContent = cutoffFreq.toFixed(0);
+  estEl.textContent = estimate + ' Hz';
+
+  // Render downsampled waveform using OfflineAudioContext (high quality SRC)
+  downBuf = await resampleBuffer(decodedBuf, estimate);
+  drawWave(downBuf);
+
+  // Enable downloads
+  dlWavBtn.disabled = false;
+}
+
+function pickNearestSR(target){
+  const candidates = [8000,11025,12000,16000,22050,24000,32000,44100,48000];
+  let best = candidates[0]; let bestd = Math.abs(target - best);
+  for(const c of candidates){ const d = Math.abs(target - c); if(d < bestd) { best=c; bestd=d; } }
+  return best;
+}
+
+async function resampleBuffer(srcBuf, targetSR){
+  if(srcBuf.sampleRate === targetSR) return srcBuf;
+  const ch = srcBuf.numberOfChannels;
+  const length = Math.ceil(srcBuf.length * targetSR / srcBuf.sampleRate);
+  const off = new OfflineAudioContext(ch, length, targetSR);
+  const bs = new AudioBufferSourceNode(off, { buffer: srcBuf, playbackRate: 1 });
+  bs.connect(off.destination); bs.start();
+  const r = await off.startRendering();
+  return r;
+}
+
+function drawWave(buf){
+  const w = waveCanvas.width = waveCanvas.clientWidth * (window.devicePixelRatio||1);
+  const h = waveCanvas.height = waveCanvas.clientHeight * (window.devicePixelRatio||1);
+  waveCtx.clearRect(0,0,w,h);
+  waveCtx.fillStyle = '#0b0f1e'; waveCtx.fillRect(0,0,w,h);
+  waveCtx.strokeStyle = '#6aa7ff'; waveCtx.lineWidth = 2; waveCtx.beginPath();
+  const ch = Math.min(1, buf.numberOfChannels-1);
+  const data = buf.getChannelData(0);
+  const stepF = data.length / w; // fractional samples per pixel column
+  const amp = h/2 * 0.85; const mid = h/2;
+  for(let i=0;i<w;i++){
+    const start = Math.floor(i * stepF);
+    const end = Math.min(data.length, Math.floor((i+1) * stepF));
+    if(end <= start) continue; // no samples mapped to this pixel column
+    let min = Infinity, max = -Infinity;
+    for(let j=start;j<end;j++){ const v=data[j]; if(v<min)min=v; if(v>max)max=v; }
+    const y1 = mid - min*amp; const y2 = mid - max*amp;
+    waveCtx.moveTo(i, y1); waveCtx.lineTo(i, y2);
+  }
+  waveCtx.stroke();
+}
+
+analyzeBtn.addEventListener('click', ()=>{
+  analyzeBtn.disabled = true; analyze().catch(err=>{ alert('분석 실패: '+err.message); console.error(err); }).finally(()=>{ analyzeBtn.disabled=false; });
+});
+
+overrideSel.addEventListener('change', async ()=>{
+  if(!decodedBuf) return;
+  const v = overrideSel.value.trim();
+  if(!v){ // redo using current measured estimate
+    analyzeBtn.click();
+    return;
+  }
+  const target = parseInt(v,10);
+  estEl.textContent = target + ' Hz (수동)';
+  downBuf = await resampleBuffer(decodedBuf, target);
+  drawWave(downBuf);
+  dlWavBtn.disabled = false;
+});
+
+// Downloads
+function floatTo16BitPCM(float32){
+  const out = new Int16Array(float32.length);
+  for(let i=0;i<float32.length;i++){
+    let s = Math.max(-1, Math.min(1, float32[i]));
+    out[i] = s < 0 ? s*0x8000 : s*0x7fff;
+  }
+  return out;
+}
+
+function interleave(buffers){
+  const ch = buffers.length; const len = buffers[0].length;
+  const out = new Int16Array(len*ch);
+  for(let i=0;i<len;i++){
+    for(let c=0;c<ch;c++) out[i*ch+c] = buffers[c][i];
+  }
+  return out;
+}
+
+function writeWavPCM16(chBuffers, sr){
+  const ch = chBuffers.length; const len = chBuffers[0].length; const bytesPerSample = 2; const blockAlign = ch*bytesPerSample;
+  const dataBytes = len * blockAlign; const headerBytes = 44; const total = headerBytes + dataBytes;
+  const ab = new ArrayBuffer(total); const dv = new DataView(ab);
+  // RIFF
+  writeStr(dv, 0, 'RIFF'); dv.setUint32(4, total-8, true);
+  writeStr(dv, 8, 'WAVE');
+  // fmt
+  writeStr(dv, 12, 'fmt '); dv.setUint32(16, 16, true); // PCM chunk size
+  dv.setUint16(20, 1, true); // PCM
+  dv.setUint16(22, ch, true);
+  dv.setUint32(24, sr, true);
+  dv.setUint32(28, sr * blockAlign, true);
+  dv.setUint16(32, blockAlign, true);
+  dv.setUint16(34, 16, true);
+  // data
+  writeStr(dv, 36, 'data'); dv.setUint32(40, dataBytes, true);
+  // samples
+  const inter = interleave(chBuffers);
+  // copy
+  let offset = 44; const bytes = new Int16Array(ab, 44, inter.length);
+  bytes.set(inter);
+  return new Blob([ab], { type: 'audio/wav' });
+}
+
+function writeStr(dv, off, s){ for(let i=0;i<s.length;i++) dv.setUint8(off+i, s.charCodeAt(i)); }
+
+function blobDownload(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+}
+
+dlWavBtn.addEventListener('click', ()=>{
+  if(!downBuf) return;
+  const ch = downBuf.numberOfChannels;
+  const chs = [];
+  for(let c=0;c<ch;c++){
+    const f = downBuf.getChannelData(c);
+    chs.push(floatTo16BitPCM(f));
+  }
+  const blob = writeWavPCM16(chs, downBuf.sampleRate);
+  blobDownload(blob, `repacked_${downBuf.sampleRate}Hz.wav`);
+});
+
+
+window.addEventListener('resize', ()=>{ if(downBuf) drawWave(downBuf); });
+</script>
+</body>
+</html>
